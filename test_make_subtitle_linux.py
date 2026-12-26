@@ -16,6 +16,17 @@ import wave
 import make_subtitle_linux as app
 
 
+@contextlib.contextmanager
+def fake_curl(tmp):
+    """curl 대신 <tmp>/source를 -o 경로로 복사한다. 원본이 없으면 다운로드 실패가 된다."""
+    curl = Path(tmp) / 'bin/curl'
+    curl.parent.mkdir()
+    curl.write_text(f'#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\ncp "{tmp}/source" "$2" 2>/dev/null\n')
+    curl.chmod(0o755)
+    with patch.dict(os.environ, {'PATH': f"{curl.parent}{os.pathsep}{os.environ['PATH']}"}):
+        yield Path(tmp) / 'source'
+
+
 class SubtitleTests(unittest.TestCase):
     def args(self, *options):
         with patch.object(sys, 'argv', ['make_subtitle_linux.py', 'input.wav', *options]):
@@ -50,24 +61,73 @@ class SubtitleTests(unittest.TestCase):
                                 'ko', 2, ['srt', 'vtt'])
 
     def test_verified_download_and_corrupt_cache(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, fake_curl(tmp) as source:
             path = Path(tmp) / 'model.bin'
-            good = b'verified-model'
-            def download(target, url, desc):
-                target.write_bytes(good)
-                return target
-            with patch.dict(app.MODEL_SHA256, {path.name: hashlib.sha256(good).hexdigest()}):
+            source.write_bytes(b'verified-model')
+            with patch.dict(app.MODEL_SHA256, {path.name: hashlib.sha256(b'verified-model').hexdigest()}):
                 path.write_bytes(b'corrupted cache')
-                with patch.object(app, '_download_model', side_effect=download):
-                    app.ensure_file_downloaded(path, 'unused', 'model')
-                assert path.read_bytes() == good
+                app.ensure_file_downloaded(path, 'unused', 'model')
+                assert path.read_bytes() == b'verified-model'
+                # 받기에 실패하거나 받은 파일이 다르면 있던 파일을 바꾸지 않는다
                 path.write_bytes(b'original-corrupt')
-                with patch.object(app, '_download_model', side_effect=lambda target, *a: target):
-                    # Missing or invalid staging file must not replace the original cache.
-                    with self.assertRaises(OSError):
+                for bad in (None, b'corrupt download'):
+                    source.unlink() if bad is None else source.write_bytes(bad)
+                    with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                         app.ensure_file_downloaded(path, 'unused', 'model')
-                assert path.read_bytes() == b'original-corrupt'
+                    assert path.read_bytes() == b'original-corrupt'
                 assert not list(Path(tmp).glob('model-download-*'))
+
+    def test_shared_download_checks_new_files_only(self):
+        import make_subtitle as mac
+        with tempfile.TemporaryDirectory() as tmp, fake_curl(tmp) as source, \
+             contextlib.redirect_stderr(io.StringIO()) as errors:
+            path = Path(tmp) / 'model.bin'
+            source.write_bytes(b'good' * 1000)
+            with patch.dict(mac.MODEL_SHA256, {path.name: '0' * 64}):
+                with self.assertRaises(SystemExit):
+                    mac.ensure_file_downloaded(path, 'unused', 'model')
+                assert not path.exists() and 'SHA-256' in errors.getvalue()
+                path.write_bytes(b'x' * 2000)  # macOS는 이미 있는 파일을 그대로 쓴다
+                assert mac.ensure_file_downloaded(path, 'unused', 'model').read_bytes() == b'x' * 2000
+            with self.assertRaises(SystemExit):  # 표에 없는 모델은 받지 않는다
+                mac.ensure_file_downloaded(Path(tmp) / 'unknown.bin', 'unused', 'model')
+            assert sorted(p.name for p in Path(tmp).iterdir()) == ['bin', 'model.bin', 'source']
+
+    def test_concurrent_downloads_do_not_collide(self):
+        # 첫 실행이 일부를 받은 상태에서 두 번째 실행이 같은 모델을 끝까지 받는다.
+        # 첫 실행이 성공하든 실패하든 정상 파일이 남아야 한다
+        import make_subtitle as mac
+        with tempfile.TemporaryDirectory() as tmp, fake_curl(tmp) as source:
+            path = Path(tmp) / 'model.bin'
+            source.write_bytes(b'model' * 1000)
+            real_run = subprocess.run
+            def run(cmd, **kwargs):
+                target = Path(cmd[cmd.index('-o') + 1])
+                targets.append(target)
+                if len(targets) > 1:
+                    return real_run(cmd, **kwargs)
+                target.write_bytes(b'partial')
+                mac.download_model(path, 'unused', 'model')
+                assert target.read_bytes() == b'partial' and targets[1] != target
+                return real_run(cmd, **kwargs) if first_succeeds else subprocess.CompletedProcess(cmd, 1)
+            with patch.dict(mac.MODEL_SHA256, {path.name: hashlib.sha256(b'model' * 1000).hexdigest()}), \
+                 patch.object(mac.subprocess, 'run', side_effect=run), \
+                 contextlib.redirect_stderr(io.StringIO()):
+                for first_succeeds in (True, False):
+                    path.unlink(missing_ok=True)
+                    targets = []
+                    with contextlib.nullcontext() if first_succeeds else self.assertRaises(SystemExit):
+                        mac.download_model(path, 'unused', 'model')
+                    assert path.read_bytes() == b'model' * 1000
+            assert not list(Path(tmp).glob('model-download-*'))
+
+    def test_every_downloadable_model_has_a_hash(self):
+        import make_foreign_subtitle as foreign
+        models = [*app.WHISPER_MODELS.values(), app.VAD_MODEL,
+                  foreign.pick_local_model(0), foreign.pick_local_model(1 << 40)]
+        for model in models:
+            assert len(app.MODEL_SHA256[model['filename']]) == 64
+            assert model['url'].endswith('/' + model['filename'])
 
     def test_batch_continues_after_error(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -83,19 +143,6 @@ class SubtitleTests(unittest.TestCase):
                     app.main()
                 assert result.exception.code == 1
                 assert process.call_count == 2
-
-    def test_rejects_bad_download_checksum(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'model.bin'
-            def corrupt(target, *args):
-                target.write_bytes(b'corrupt')
-                return target
-            with patch.dict(app.MODEL_SHA256, {path.name: '0' * 64}), \
-                 patch.object(app, '_download_model', side_effect=corrupt):
-                with self.assertRaises(ValueError):
-                    app.ensure_file_downloaded(path, 'unused', 'model')
-            assert not path.exists()
-            assert not list(Path(tmp).glob('model-download-*'))
 
     def test_rejects_batch_output_collision_before_download(self):
         with tempfile.TemporaryDirectory() as tmp:

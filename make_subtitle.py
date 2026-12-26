@@ -6,6 +6,7 @@ gen_kor_subtitle (make_subtitle.py)
 """
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -42,6 +43,22 @@ WHISPER_MODELS = {
 VAD_MODEL = {
     "filename": "ggml-silero-v6.2.0.bin",
     "url": "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin",
+}
+
+# Hugging Face repository LFS SHA-256 metadata, verified 2026-11-07 (gemma: 2026-12-26).
+# 받을 수 있는 모델은 모두 여기 있어야 한다. check_common.py가 my_vp/setup.sh와 비교한다.
+MODEL_SHA256 = {
+    'ggml-base-q5_1.bin': '422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898',
+    'ggml-base.bin': '60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe',
+    'ggml-large-v3-turbo-q5_0.bin': '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2',
+    'ggml-large-v3-turbo.bin': '1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69',
+    'ggml-large-v3.bin': '64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2',
+    'ggml-medium.bin': '6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208',
+    'ggml-silero-v6.2.0.bin': '2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987',
+    'ggml-small-q5_1.bin': 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb',
+    'ggml-small.bin': '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b',
+    'gemma-4-E4B-it-Q4_0.gguf': 'a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2',
+    'gemma-4-E2B-it-Q4_0.gguf': '8e30dff3ac4c8434c49a7036fa15564bdbb6044e42bf04550bf1a096ad7e6a52',
 }
 
 
@@ -105,24 +122,42 @@ def resolve_model_dir(custom_dir: str | None) -> Path:
     return default_cache
 
 
+def model_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def download_model(path: Path, url: str, desc: str) -> Path:
+    """모델을 받아 SHA-256이 맞을 때만 path로 옮깁니다. 실패하면 path를 건드리지 않습니다."""
+    expected = MODEL_SHA256.get(path.name)
+    if expected is None:
+        err(f"SHA-256이 등록되지 않은 모델은 받지 않습니다: {path.name}")
+        sys.exit(1)
+    log(f"{desc} 다운로드 중... ({url})")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # 실행마다 다른 폴더에 받아, 같은 모델을 동시에 받아도 서로의 파일을 건드리지 않는다
+    with tempfile.TemporaryDirectory(prefix="model-download-", dir=path.parent) as temp:
+        downloaded = Path(temp) / path.name
+        res = subprocess.run(["curl", "-L", "--fail", "--progress-bar", "-o", str(downloaded), url])
+        if res.returncode != 0 or not downloaded.is_file():
+            err(f"{desc} 다운로드에 실패했습니다.")
+            sys.exit(1)
+        if model_digest(downloaded) != expected:
+            err(f"{desc} 파일이 손상되었거나 예상과 다릅니다 (SHA-256 불일치). 다시 실행해 보세요.")
+            sys.exit(1)
+        os.replace(downloaded, path)
+    log(f"{desc} 준비 완료: {path}")
+    return path
+
+
 def ensure_file_downloaded(path: Path, url: str, desc: str) -> Path:
     """모델 파일이 없으면 다운로드합니다."""
     if path.exists() and path.stat().st_size > 1024:
         return path
-
-    log(f"{desc} 다운로드 중... ({url})")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(".part")
-    cmd = ["curl", "-L", "--fail", "--progress-bar", "-o", str(tmp_path), url]
-    res = subprocess.run(cmd)
-    if res.returncode != 0 or not tmp_path.exists():
-        if tmp_path.exists():
-            tmp_path.unlink()
-        err(f"{desc} 다운로드에 실패했습니다.")
-        sys.exit(1)
-    tmp_path.rename(path)
-    log(f"{desc} 준비 완료: {path}")
-    return path
+    return download_model(path, url, desc)
 
 
 def extract_audio(

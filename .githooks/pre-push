@@ -1,0 +1,11 @@
+#!/bin/sh
+. "$(dirname "$0")/check-secrets"
+while read -r _ local _ remote; do
+  case $local in *[!0]*) ;; *) continue ;; esac   # 브랜치 삭제
+  if git cat-file -e "$remote^{commit}" 2>/dev/null; then
+    scan log -m "$remote..$local" || exit 1
+  else
+    # ponytail: 새 브랜치는 이력 전체를 본다. 다른 원격에만 올린 커밋도 여기서는 처음 공개된다. 느려지면 범위를 줄인다
+    scan log -m "$local" || exit 1
+  fi
+done

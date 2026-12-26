@@ -13,6 +13,13 @@ Linux 버전은 CPU 전용, 양자화 small 모델, 2스레드를 기본으로 �
 구간 시험 및 처리 시간 기록도 지원합니다. 아래 macOS의 속도 설명은 Linux에 적용되지 않습니다.
 기존 Finder 빠른 동작과 `make_foreign_subtitle.py`는 이번 Linux 통합 대상에 포함하지 않습니다.
 
+## 관련 프로젝트
+
+- [my_vp](https://github.com/saibi/my_vp): 영상 파일을 IINA로 재생하면서 바로 한국어 자막을 띄우는 플러그인 (Apple Silicon Mac)
+- [my_splayer](https://github.com/saibi/my_splayer): 세계 TV 생방송을 실시간 한국어 자막으로 보는 플레이어 (Apple Silicon Mac)
+
+함께 쓰는 요소를 관리하는 방법은 [COMMON.md](COMMON.md)에 있습니다.
+
 
 Apple Silicon(M1/M2/M3/M4)의 **Metal GPU 가속**을 기본 활용하여 2시간 분량의 영화도 수 분 내에 빠르게 자막으로 변환합니다.
 
@@ -74,8 +81,15 @@ Silero로 음성 구간을 나누고 각 구간의 언어를 자동 감지합니
 ```
 
 번역기를 생략하면 `local`을 사용합니다. Homebrew `llama.cpp`의 `llama-server`(없으면 자동 설치)와
-`gemma-4-E4B-it` 모델(4.6GB, 처음 번역할 때 `~/.cache/whisper-cpp/models/`에 자동 다운로드)로
-로그인·인터넷 없이 번역합니다. 다른 GGUF 모델은 `LTR_MODEL=/경로/model.gguf`로 지정합니다.
+Gemma 4 모델로 로그인과 인터넷 없이 번역합니다. 모델은 메모리에 맞게 고르고, 처음 번역할 때
+`~/.cache/whisper-cpp/models/`에 자동으로 받아 SHA-256을 확인합니다.
+
+| 메모리 | 번역 모델 | 크기 |
+| :--- | :--- | :--- |
+| 16GB 이상 | `gemma-4-E4B-it` | 4.6GB |
+| 16GB 미만 | `gemma-4-E2B-it` (오역이 더 많음) | 2.8GB |
+
+다른 GGUF 모델은 `LTR_MODEL=/경로/model.gguf`로 지정합니다.
 `claude`/`codex`/`agy`를 고르면 번역할 대사와 주변 자막 텍스트가 해당 서비스에 전달됩니다.
 번역에 실패하면 외국어 대사를 원문 그대로 둔 자막을 저장하고 오류로 끝납니다.
 번역 결과는 `~/.cache/gen_kor_subtitle/translations/`에 보관해 재실행 시 사용합니다.
@@ -164,7 +178,8 @@ Silero로 음성 구간을 나누고 각 구간의 언어를 자동 감지합니
 - API 키 없이, 로그인된 에이전트 CLI(`claude -p`, `codex exec`, `agy -p`)를 빈 임시 폴더에서 실행합니다.
   - `claude`, `codex`: 내장 도구·MCP·웹 검색을 끄고 실행합니다 (codex의 셸은 read-only sandbox로 쓰기·네트워크 차단).
   - `agy`: 도구를 끄는 옵션이 없어 `--mode plan`(파일 수정·명령 실행 안 함)과 `--sandbox`로만 제한합니다. 웹 조회 같은 읽기 도구는 완전히 막지 못할 수 있습니다.
-- 100줄씩 묶어 번역합니다. 영화 한 편(약 1,500줄)에 claude 기준 약 9분 걸립니다.
+- `claude`, `codex`, `agy`는 100줄씩 묶어 번역합니다. 영화 한 편(약 1,500줄)에 claude 기준 약 9분 걸립니다.
+- `local`은 25줄씩(E2B 모델은 5줄씩) 번역합니다. 모델은 위의 혼합 모드와 같은 기준으로 고릅니다.
 - 번역된 묶음은 `~/.cache/gen_kor_subtitle/translations/`에 캐시됩니다. 사용량 한도 등으로 중간에 멈추면 다시 실행해서 이어서 진행할 수 있습니다.
 
 **싱크**

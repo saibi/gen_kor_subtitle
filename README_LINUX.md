@@ -38,6 +38,8 @@ python3 make_subtitle_linux.py '../영상.mp4' --lang mixed --translator claude 
 기존 설치에 `whisper-vad-speech-segments`가 없으면 `bash setup_linux.sh`로 추가합니다.
 혼합 모드는 다국어 모델과 Silero VAD가 필요합니다. 기본 번역기 `local`은 `llama-server`(llama.cpp)가
 PATH에 있어야 하며 Linux에서는 자동 설치하지 않습니다. 없으면 외국어 대사를 원문 그대로 둔 자막을 저장합니다.
+번역 모델은 메모리가 16GB 이상이면 `gemma-4-E4B-it`(4.6GB), 적으면 `gemma-4-E2B-it`(2.8GB, 오역이 더 많음)를 씁니다.
+Linux는 커널 몫을 뺀 메모리를 알려 주므로 16GB 기기도 E2B를 쓸 수 있습니다. 다른 모델은 `LTR_MODEL=/경로/model.gguf`로 지정합니다.
 `claude`/`codex`/`agy`를 고르면 외국어 대사와 주변 자막 텍스트가 해당 번역 CLI로 전송됩니다. 혼합 모드의 벤치마크 인식 시간에는 번역이 포함됩니다.
 기본 모드와 혼합 모드 모두 보정된 대사 시작보다 자막을 0.1초 먼저 표시합니다.
 
@@ -74,7 +76,7 @@ CPU 전용, 한국어 고정, Silero VAD v6.2.0 사용. 입력은 상위 폴더 
 python3 make_subtitle_linux.py '../영상.mp4' -m large-v3-turbo-q5_0 --model-dir ./models -o ./output/full
 ```
 
-검증: `python3 -m unittest -v test_make_subtitle_linux` (9개 테스트).
+검증: `python3 -m unittest -v test_make_subtitle_linux`.
 실제 ffmpeg 구간 추출, 영상 끝에서 잘린 구간의 길이 측정, 원본 WAV 보존,
 실패 시 임시 파일 정리, 잘못된 옵션 거부를 검증합니다.
 통합 전 모델 비교 4회 및 시간 순서 검증을 완료했습니다. 통합 후에는 10초 구간의 SRT/SMI 생성도 확인했습니다.
@@ -84,9 +86,9 @@ python3 make_subtitle_linux.py '../영상.mp4' -m large-v3-turbo-q5_0 --model-di
 - `setup_linux.sh`는 위에서 검증한 whisper.cpp 리비전을 고정하여 빌드합니다.
   기존 tools/whisper.cpp의 리비전이나 소스가 다르면 덮어쓰지 않고 안내합니다.
 - 실행 파일은 프로젝트 `tools/whisper.cpp/build/bin`을 우선하고 이후 시스템 PATH에서 찾습니다.
-- 기본 제공 모델과 VAD는 저장소에 기록된 SHA-256으로 검증합니다.
+- 기본 제공 모델, VAD, 로컬 번역 모델은 저장소에 기록된 SHA-256으로 검증합니다.
   공유 `/tmp` 폴더의 모델은 자동으로 가져오지 않으며 동시 다운로드는 독립 임시 폴더를 씁니다.
-  `--model-path`로 사용자가 직접 지정한 모델은 이 체크섬 검증 대상이 아닙니다.
+  `--model-path`나 `LTR_MODEL`로 사용자가 직접 지정한 모델은 이 체크섬 검증 대상이 아닙니다.
 - 일괄 처리 중 영상 하나가 실패하면 나머지를 계속 처리하고 마지막에 실패 개수와 종료 코드 1을 반환합니다.
   `-o`가 같고 영상 이름이 겹치면 다운로드 전에 중단합니다. 같은 명령을 다시 실행하면 기존 출력은 덮어씁니다.
 - 자동 테스트의 실제 오디오 추출 검사는 ffmpeg가 없을 때 건너뜁니다.

@@ -24,6 +24,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -46,8 +47,6 @@ UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/
 OS_SEARCH = "https://www.opensubtitles.org/en/search/sublanguageid-{lang}/{cond}/simplexml"
 MAX_DOWNLOADS_PER_LANG = 3
 TRANSLATE_BATCH = 100
-# 로컬 모델은 입력 한도(-c 16384)가 작아 혼합 모드 문맥(대상마다 앞뒤 5줄)까지 넣으려면 묶음을 줄인다 (LTR-R6)
-LOCAL_BATCH = 25
 TRANSLATE_CONTEXT = 5
 CACHE_DIR = Path.home() / ".cache" / "gen_kor_subtitle" / "translations"
 
@@ -84,14 +83,29 @@ TRANSLATORS = {
     "local": None,
 }
 
-LOCAL_MODEL = {
-    "filename": "gemma-4-E4B-it-Q4_0.gguf",
-    "url": "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_0.gguf",
-}
+
+def pick_local_model(memory: int) -> dict:
+    """16GB 미만이면 가벼운 모델을 쓴다. my_vp 엔진의 pick_models와 기준이 같다 (CMN)"""
+    name = "gemma-4-E2B-it" if memory < 16 * 1024 ** 3 else "gemma-4-E4B-it"
+    return {"name": name, "filename": f"{name}-Q4_0.gguf",
+            "url": f"https://huggingface.co/ggml-org/{name}-GGUF/resolve/main/{name}-Q4_0.gguf"}
+
+
+LOCAL_MODEL = pick_local_model(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"))
+# 로컬 요청의 형식을 바꾸면 올린다. 옛 형식으로 번역한 캐시를 쓰지 않게 한다 (CMN)
+LOCAL_FORMAT = 2
 
 
 # 로컬 서버 요청은 환경 프록시(http_proxy)를 타지 않게 한다 (LTR-R1)
 LOCAL_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def local_batch() -> int:
+    """로컬 모델에 한 번에 보낼 줄 수. LTR_MODEL로 직접 지정한 모델도 파일명으로 판단한다."""
+    # E2B는 25줄씩은 물론 10줄씩 번역해도 혼합 모드에서 밀린다 (CMN-Q7, CMN-S1-R7).
+    # 25줄: 입력 한도(-c 16384)에 혼합 모드 문맥(대상마다 앞뒤 5줄)까지 넣는다 (LTR-R6)
+    name = Path(os.environ.get("LTR_MODEL") or LOCAL_MODEL["filename"]).name
+    return 5 if "e2b" in name.lower() else 25
 
 
 def translator_binary(engine: str) -> str:
@@ -106,10 +120,10 @@ def cache_engine(engine: str) -> str:
         path = Path(custom).expanduser().resolve()
         try:  # 같은 이름의 다른 모델이나 같은 경로에서 교체한 모델을 구분 (LTR-R5)
             info = path.stat()
-            return f"local:{path}:{info.st_size}:{info.st_mtime_ns}"
+            return f"local{LOCAL_FORMAT}:{path}:{info.st_size}:{info.st_mtime_ns}"
         except OSError:
-            return f"local:{path}"
-    return f"local:{LOCAL_MODEL['filename']}"
+            return f"local{LOCAL_FORMAT}:{path}"
+    return f"local{LOCAL_FORMAT}:{LOCAL_MODEL['filename']}"
 
 
 def local_model_path() -> Path:
@@ -118,10 +132,13 @@ def local_model_path() -> Path:
         if not path.is_file():
             raise RuntimeError(f"LTR_MODEL 모델 파일이 없습니다: {path}")
         return path
+    models = ms
+    if sys.platform == "linux":  # 있는 파일도 해시를 확인하고 공유 /tmp의 모델을 쓰지 않는다 (CMN-S1-R1)
+        import make_subtitle_linux as models
     try:
-        return ms.ensure_file_downloaded(ms.resolve_model_dir(None) / LOCAL_MODEL["filename"],
-                                         LOCAL_MODEL["url"], "로컬 번역 모델(gemma-4-E4B-it)")
-    except SystemExit as exc:  # 다운로드 실패가 앞선 음성 인식 결과까지 버리지 않게
+        return models.ensure_file_downloaded(models.resolve_model_dir(None) / LOCAL_MODEL["filename"],
+                                             LOCAL_MODEL["url"], f"로컬 번역 모델({LOCAL_MODEL['name']})")
+    except SystemExit as exc:  # 다운로드나 해시 확인 실패가 앞선 음성 인식 결과까지 버리지 않게
         raise RuntimeError("로컬 번역 모델을 내려받지 못했습니다.") from exc
 
 
@@ -570,14 +587,18 @@ MIXED_TRANSLATE_PROMPT = MIXED_TRANSLATE_PROMPT.replace("Title: {title}\n", "")
 
 def translate_batch(engine: str, batch: dict, context: list, title: str, cwd: str,
                     *, template: str = TRANSLATE_PROMPT, server: str | None = None) -> dict:
+    sent = {k: k for k in batch}
+    if engine == "local":
+        # 번호만 쓰면 문장이 여러 줄로 나뉜 곳부터 번역이 앞줄로 밀린다. 원문을 키에 넣어 고정한다 (CMN)
+        sent = {k: f"{k}: {' '.join(text.split())}" for k, text in batch.items()}
     prompt = template.format(
         title=title,
         context=json.dumps(context, ensure_ascii=False) if context else "(none)",
-        batch=json.dumps(batch, ensure_ascii=False, indent=0),
+        batch=json.dumps({sent[k]: text for k, text in batch.items()}, ensure_ascii=False, indent=0),
     )
     for attempt in range(1, 4):
         if engine == "local":
-            text = local_complete(server, prompt, list(batch))
+            text = local_complete(server, prompt, list(sent.values()))
         else:
             cmd, stdin = TRANSLATORS[engine](prompt)
             p = subprocess.run(cmd, input=stdin, capture_output=True, text=True, cwd=cwd, timeout=1800)
@@ -585,9 +606,15 @@ def translate_batch(engine: str, batch: dict, context: list, title: str, cwd: st
                 # stderr에 경고만 있고 실제 원인(예: Not logged in)은 stdout에 나오기도 한다
                 raise RuntimeError(f"{engine} 실행 실패: {' '.join((p.stderr + p.stdout).split())[-500:]}")
             text = p.stdout
-        obj = extract_json(text, set(batch))
+        obj = extract_json(text, set(sent.values()))
         if obj:
-            return obj
+            if engine != "local":
+                return obj
+            # 작은 모델은 번역 뒤에 다음 줄의 키를 덧붙이기도 한다 (CMN). 키뿐이면 원문을 남긴다:
+            # temperature 0이라 다시 요청해도 답이 같고, 실패로 처리하면 나머지 줄까지 번역하지 못한다 (CMN-S1-R4)
+            leaked = tuple(sent.values())
+            kept = {k: "\n".join(l for l in obj[sent[k]].splitlines() if not l.strip().startswith(leaked)) for k in batch}
+            return {k: text if clean_text(text) else batch[k] for k, text in kept.items()}
         warn(f"  번역 응답 형식이 맞지 않아 다시 요청합니다 ({attempt}/3)")
     raise RuntimeError("번역 응답을 3번 연속 해석하지 못했습니다")
 
@@ -596,7 +623,7 @@ def translate_selected(lines: list[str], targets: list[int], engine: str) -> dic
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     translations = {}
     server = None
-    size = LOCAL_BATCH if engine == "local" else TRANSLATE_BATCH
+    size = local_batch() if engine == "local" else TRANSLATE_BATCH
     with tempfile.TemporaryDirectory() as cwd, contextlib.ExitStack() as stack:
         for offset in range(0, len(targets), size):
             indices = targets[offset : offset + size]
@@ -646,7 +673,7 @@ def translate(cues: list[Cue], engine: str, title: str) -> list[Cue]:
 
     # ponytail: 문맥 유지를 위해 묶음을 순서대로 번역. 너무 느리면 문맥 없이 병렬 실행
     server = None
-    size = LOCAL_BATCH if engine == "local" else TRANSLATE_BATCH
+    size = local_batch() if engine == "local" else TRANSLATE_BATCH
     with tempfile.TemporaryDirectory() as cwd, contextlib.ExitStack() as stack:
         for b in range(0, len(keys), size):
             chunk = keys[b : b + size]

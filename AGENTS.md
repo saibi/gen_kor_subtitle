@@ -5,6 +5,7 @@ Claude Code, Codex, Antigravity(agy) 공통 지침입니다.
 ## 프로젝트
 - 소개: 영상 파일에서 한국어 자막을 만드는 Python CLI 모음 (한국영화 `make_subtitle.py`, 외국영화 `make_foreign_subtitle.py`, 구형 Intel MacBook Linux `make_subtitle_linux.py`). 사용법은 `README.md`, `README_LINUX.md`.
 - 자체 검증 명령 (빌드 없음, 모델과 인터넷 불필요): `for t in test_*.py; do python3 "$t" || exit 1; done`
+- 공통 요소: 엔진, 훅, 모델 표, 번역 대상 판정은 `my_vp`, `my_splayer`와 맞춘다. 원본과 고치는 순서는 `COMMON.md`. `.githooks/`, 모델 표(`MODEL_SHA256`), `needs_translation()`을 고쳤으면 `python3 check_common.py`로 확인한다.
 - 버전: 관리하지 않는다. 스킬의 버전 단계는 생략한다.
 
 ## 소통
@@ -85,6 +86,13 @@ WT="$ROOT/.worktree/<ID>"
 - Python 표준 라이브러리만 사용한다. 기존 코드(`make_subtitle.py` 등)의 함수를 먼저 재사용한다.
 - 동작을 바꾸면 `test_*.py`의 assert 기반 자체 검증을 함께 남긴다.
 - 다운로드한 파일, 파일명, 외부 텍스트는 신뢰하지 않는다.
+
+## 비밀 정보 검사 훅 (public 저장소)
+- clone한 뒤 한 번 실행한다: `git config core.hooksPath .githooks`. 커밋 전에 `git config core.hooksPath`가 `.githooks`인지 확인한다.
+- 커밋 작성자 이메일은 GitHub noreply 주소를 쓴다. 이 설정도 clone에 따라오지 않으므로 PC마다 `git config user.email`을 확인한다.
+- 훅이 차단하면 `--no-verify`나 패턴 수정으로 우회하지 말고 사용자에게 알린다.
+- 이미 커밋했거나 push했으면 바로 사용자에게 알린다. push한 키는 지워도 노출된 것이므로 폐기하고 새로 발급해야 한다.
+- 훅의 원본은 `my_vp`다. 여기서 고치지 않고 `COMMON.md`의 순서를 따른다. 복사한 뒤 `sh .githooks/test.sh`를 돌린다.
 
 ## 커밋
 - 토큰, API 키, 비밀번호, 개인키, 인증서를 코드, 문서, 테스트, 커밋 메시지에 넣지 않는다.

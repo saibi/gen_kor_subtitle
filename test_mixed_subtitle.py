@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import os
 import re
 import shlex
 import shutil
@@ -23,17 +24,12 @@ import install_quick_action as quick_action
 
 
 class MixedTests(unittest.TestCase):
-    def test_finder_installs_mixed_mode_for_korean_movies(self):
-        for script, options in (
-            ("make_subtitle.py", ["--lang", "mixed"]),
-            ("make_foreign_subtitle.py", []),
-        ):
+    def test_finder_runs_scripts_without_options(self):
+        for script in ("make_subtitle.py", "make_foreign_subtitle.py"):
             workflow = quick_action.document_wflow(script)
             shell = workflow["actions"][0]["action"]["ActionParameters"]["COMMAND_STRING"]
             invoke = next(line for line in shell.splitlines() if line.strip().startswith("if "))
-            assert shlex.split(invoke)[:4 + len(options)] == [
-                "if", sys.executable, str(quick_action.HERE / script), *options, "$f",
-            ]
+            assert shlex.split(invoke)[:4] == ["if", sys.executable, str(quick_action.HERE / script), "$f"]
 
     def test_mixed_cli_option_combinations(self):
         for entry in (app, linux):
@@ -217,6 +213,41 @@ class MixedTests(unittest.TestCase):
                 ("응.", "ko"), ("응.", "ko"), ("Hello there.", "en"),
             ]
             assert "Not logged in" in result["translation_error"]
+
+    def test_corrupt_translation_model_keeps_original_subtitles(self):
+        # 번역 모델의 해시가 달라도 오래 걸린 인식 결과는 원문 자막으로 남긴다 (CMN)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work = root / "work"
+            work.mkdir()
+            wav = root / "audio.wav"
+            (root / "model").touch()
+            with wave.open(str(wav), "wb") as f:
+                f.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                f.writeframes(bytes(2 * 64000))
+
+            def run(cmd, **kwargs):
+                output = Path(cmd[cmd.index("-of" if cmd[0] == "whisper-cli" else "-o") + 1])
+                if cmd[0] == "curl":
+                    output.write_bytes(b"corrupt model")
+                    return subprocess.CompletedProcess(cmd, 0)
+                output.with_suffix(".json").write_text(json.dumps({
+                    "model": {"multilingual": True}, "result": {"language": "en"},
+                    "transcription": [{"offsets": {"from": 0, "to": 500}, "text": "Hello there."}]}))
+
+            args = Namespace(lang="mixed", formats=["srt"], threads=2, max_duration=8, translator="local")
+            with patch.dict(os.environ), patch.object(foreign, "CACHE_DIR", root / "cache"), \
+                 patch.object(app, "resolve_model_dir", return_value=root / "models"), \
+                 patch.object(foreign.shutil, "which", return_value="llama-server"), \
+                 patch.object(mixed, "speech_ranges", return_value=[(0, 64000)]), \
+                 patch.object(mixed.subprocess, "run", side_effect=run), \
+                 contextlib.redirect_stderr(io.StringIO()) as errors:
+                os.environ.pop("LTR_MODEL", None)
+                with self.assertRaisesRegex(RuntimeError, "원문 그대로"):
+                    app.generate_subtitles(wav, root / "movie", args, root / "model", root / "vad", work, None)
+            assert "SHA-256" in errors.getvalue()
+            assert "Hello there." in (root / "movie.srt").read_text()
+            assert not list((root / "models").iterdir())
 
     def test_translation_cache_uses_context_and_keeps_successful_batches(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(foreign, "CACHE_DIR", Path(tmp)), \
