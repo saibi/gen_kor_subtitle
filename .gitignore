@@ -27,3 +27,6 @@ models/
 /tools/
 /output/
 *.log
+
+# Agent worktrees
+.worktree/
