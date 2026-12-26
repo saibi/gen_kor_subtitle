@@ -11,3 +11,4 @@
 | MXS | 한국영화 혼합 언어 자막 및 싱크 개선 | 구현 완료, 교차리뷰 반영 완료, 영화 검증 일부 완료 |
 | LTR | 로컬 LLM 번역기 (Local TRanslator) | 구현 완료, 교차리뷰 반영 완료 |
 | CMN | 자막 프로젝트 3개의 공통 요소 관리 (CoMmoN) | 구현 완료, 교차리뷰 반영 완료 |
+| FSI | Finder 메뉴 설치 스크립트 (Finder Service Installer) | 구현 완료, 교차리뷰 반영 완료 (FSI-M3 실제 설치 확인은 push 뒤) |

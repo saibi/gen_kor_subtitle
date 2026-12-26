@@ -118,14 +118,30 @@ Gemma 4 모델로 로그인과 인터넷 없이 번역합니다. 모델은 메�
 
 ### Finder 우클릭 메뉴로 실행 (macOS 빠른 동작)
 
+[Homebrew](https://brew.sh)가 있으면 저장소를 clone하지 않고 한 줄로 설치하고 제거합니다.
+
 ```bash
-./install_quick_action.py              # 설치
-./install_quick_action.py --uninstall  # 제거
+# 설치 (다시 실행하면 업데이트)
+curl -fsSL https://raw.githubusercontent.com/saibi/gen_kor_subtitle/main/setup.sh | bash -s install
+# 제거
+curl -fsSL https://raw.githubusercontent.com/saibi/gen_kor_subtitle/main/setup.sh | bash -s uninstall
 ```
 
-설치 후 Finder에서 영상 파일 선택 → 우클릭 → **빠른 동작**(또는 **서비스**) → **한국어 자막 만들기**(한국영화) 또는 **외국영화 한국어 자막 만들기**를 선택하세요. **한국어 자막 만들기**는 한국어 음성 인식만 수행합니다(혼합 언어가 필요하면 터미널에서 `--lang mixed`). 완료나 실패 시 알림이 표시되며 로그는 `~/Library/Logs/make_subtitle.log`에 저장됩니다.
+clone한 저장소에서는 이렇게 실행합니다. 메뉴가 그 폴더의 스크립트를 쓰므로 코드를 고치면 바로 반영됩니다.
 
-- 설치 시 사용한 `python3`(3.10+)와 이 저장소 경로가 기록되므로, 저장소를 옮겼다면 다시 설치하세요.
+```bash
+./setup.sh install
+./setup.sh uninstall
+```
+
+설치할 때 없는 도구(`ffmpeg`, `whisper.cpp`, `python`)를 Homebrew로 설치하고, 음성 인식 모델(약 1.6GB)을 받습니다. 이미 있으면 받지 않습니다. 제거하면 메뉴, 받아 둔 스크립트, 로그를 지우고, 도구와 모델, 번역 캐시는 남깁니다.
+
+설치 후 Finder에서 영상 파일 선택 -> 우클릭 -> **빠른 동작**(또는 **서비스**) -> **한국어 자막 만들기**(한국영화) 또는 **외국영화 한국어 자막 만들기**를 선택하세요. **한국어 자막 만들기**는 한국어 음성 인식만 수행합니다(혼합 언어가 필요하면 터미널에서 `--lang mixed`). 완료나 실패 시 알림이 표시되며 로그는 `~/Library/Logs/make_subtitle.log`에 저장됩니다.
+
+- 한 줄로 설치하면 스크립트를 `~/Library/Application Support/gen_kor_subtitle`에 둡니다.
+- 메뉴에는 `python3`(3.10+)와 스크립트 폴더의 경로가 기록되므로, clone한 저장소를 옮겼다면 다시 설치하세요.
+- **외국영화 한국어 자막 만들기**는 `claude` CLI로 번역하므로 설치와 로그인이 필요합니다.
+- 도구와 모델이 이미 있으면 메뉴만 등록하거나 제거할 수도 있습니다: `./install_quick_action.py`, `./install_quick_action.py --uninstall`
 
 ### 4. 전체 CLI 옵션
 

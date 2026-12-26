@@ -98,8 +98,11 @@ def ensure_dependencies(auto_install: bool = True) -> None:
     subprocess.run(["brew", "install", *missing], check=True)
 
 
+TMP_MODELS = Path("/tmp/subtitle/models")
+
+
 def resolve_model_dir(custom_dir: str | None) -> Path:
-    """모델 저장 디렉토리를 결정합니다. 기존 /tmp/subtitle/models에 모델이 있으면 우선 활용하거나 캐시 폴더로 복사합니다."""
+    """모델 저장 디렉토리를 결정합니다. 기존 /tmp/subtitle/models의 모델은 SHA-256이 맞을 때만 캐시 폴더로 복사합니다."""
     if custom_dir:
         d = Path(custom_dir).expanduser().resolve()
         d.mkdir(parents=True, exist_ok=True)
@@ -108,16 +111,20 @@ def resolve_model_dir(custom_dir: str | None) -> Path:
     default_cache = Path.home() / ".cache" / "whisper-cpp" / "models"
     default_cache.mkdir(parents=True, exist_ok=True)
 
-    tmp_models = Path("/tmp/subtitle/models")
-    if tmp_models.is_dir():
-        for f in tmp_models.glob("ggml-*.bin"):
-            target = default_cache / f.name
-            if not target.exists():
-                try:
-                    log(f"기존 다운로드된 모델을 캐시 폴더로 복사합니다: {f.name}")
-                    shutil.copy2(f, target)
-                except OSError:
-                    return tmp_models
+    # /tmp는 누구나 쓸 수 있으므로, 먼저 복사한 다음 복사본의 해시를 확인한다
+    for f in TMP_MODELS.glob("ggml-*.bin"):
+        target = default_cache / f.name
+        if target.exists() or not f.is_file():
+            continue
+        with tempfile.TemporaryDirectory(prefix="model-copy-", dir=default_cache) as temp:
+            copied = Path(temp) / f.name
+            try:
+                shutil.copyfile(f, copied)
+            except OSError:
+                continue
+            if model_digest(copied) == MODEL_SHA256.get(f.name):
+                os.replace(copied, target)
+                log(f"기존 다운로드된 모델을 캐시 폴더로 복사했습니다: {f.name}")
 
     return default_cache
 
